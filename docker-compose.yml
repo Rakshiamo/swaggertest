@@ -1,0 +1,108 @@
+version: '3.9'
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: audit-tracker-postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "${DB_PORT}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - audit-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: audit-tracker-redis
+    ports:
+      - "${REDIS_PORT}:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - audit-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: audit-tracker-backend
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${DB_NAME}
+      SPRING_DATASOURCE_USERNAME: ${DB_USER}
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
+      SPRING_REDIS_HOST: redis
+      SPRING_REDIS_PORT: 6379
+      SERVER_PORT: ${BACKEND_PORT}
+      SECURITY_JWT_SECRET: ${JWT_SECRET}
+      APP_TIMEZONE: ${APP_TIMEZONE}
+      SCHEDULER_AUDIT_OVERDUE_CRON: ${SCHEDULER_OVERDUE_CRON}
+      SCHEDULER_AUDIT_ADVANCE_ALERT_CRON: ${SCHEDULER_ADVANCE_ALERT_CRON}
+      SCHEDULER_AUDIT_WEEKLY_SUMMARY_CRON: ${SCHEDULER_WEEKLY_SUMMARY_CRON}
+    ports:
+      - "${BACKEND_PORT}:${BACKEND_PORT}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - audit-network
+
+  ai-service:
+    image: python:3.12-alpine
+    container_name: audit-tracker-ai-service
+    # Using -u for unbuffered output so logs show up immediately
+    command: sh -c "python -u -m http.server ${AI_SERVICE_PORT}"
+    environment:
+      AI_SERVICE_PORT: ${AI_SERVICE_PORT}
+    ports:
+      - "${AI_SERVICE_PORT}:${AI_SERVICE_PORT}"
+    ##healthcheck:
+      # Netcat (nc) is more reliable on Alpine than wget
+     # test: ["CMD-SHELL", "nc -z localhost ${AI_SERVICE_PORT} || exit 1"]
+      #interval: 10s
+     # timeout: 5s
+      #retries: 5
+      #start_period: 15s
+    networks:
+      - audit-network
+
+  frontend:
+    image: nginx:alpine
+    container_name: audit-tracker-frontend
+    ports:
+      - "${FRONTEND_PORT}:80"
+    #depends_on:
+      #backend:
+        #condition: service_started
+      #ai-service:
+        #condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 80 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - audit-network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  audit-network:
+    driver: bridge
